@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OPassport
+GenericName=IP Geolocation Intelligence
+Comment=IP/domain geolocation with multi-API fallback, WHOIS, offline risk scoring & batch lookup
+Exec=/usr/bin/OPassport
+Icon=/usr/share/icons/Owl.png
+Terminal=false
+Categories=ORecon;
+Keywords=OPassport;owlsec;geoip;whois;recon;ip;
+StartupNotify=true

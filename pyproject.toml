@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opassport"
+version = "1.0"
+description = "IP and domain geolocation intelligence suite — multi-API geolocation with automatic fallback, WHOIS, DNS, offline IP classification and risk scoring, batch lookup and CSV/JSON/TXT export, with a dark-mode GUI and CLI flags"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "GPL-3.0" }
+authors = [{ name = "khaled.s.haddad" }]
+keywords = ["geoip", "whois", "recon", "ip", "geolocation", "owlsec"]
+classifiers = [
+    "Environment :: X11 Applications",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+dependencies = [
+    "requests",
+]
+
+[project.urls]
+Homepage = "https://owlsec.org"
+
+[project.scripts]
+OPassport = "opassport.entry_point:main"
+
+[tool.setuptools]
+packages = ["opassport"]
