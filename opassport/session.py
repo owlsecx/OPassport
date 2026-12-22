@@ -20,6 +20,10 @@ def load_history() -> list:
 
 
 def save_history(history: list) -> None:
+    # Persistent history is opt-in. Explicit clearing remains available.
+    import os
+    if history and os.environ.get("OPASSPORT_SAVE_HISTORY") != "1":
+        return
     try:
         HISTORY_FILE.write_text(
             json.dumps(history[-SESSION_LIMIT:],
