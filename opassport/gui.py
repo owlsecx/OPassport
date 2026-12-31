@@ -1,9 +1,11 @@
 
 
-from .deps import HAVE_REQ, Optional, Path, StringIO, _req, csv, datetime, filedialog, hashlib, json, messagebox, platform, queue, scrolledtext, socket, threading, tk, ttk, webbrowser
+from .deps import HAVE_REQ, Optional, Path, StringIO, ThreadPoolExecutor, _req, csv, datetime, filedialog, hashlib, messagebox, platform, queue, scrolledtext, socket, threading, tk, ttk, webbrowser
 from .constants import APP_NAME, BG_CARD, BG_HDR, BG_HOVER, BG_INPUT, BG_LOG, BG_ROOT, BG_SIDE, BL, BORDER, BORDER_B, CY, DEV, DM, FN_B, FN_S, FN_SM, FN_TL, GR, MG, OR, RD, SITE, VERSION, WH, YEAR, YL
 from .geo import GEO_APIS, geolocate
-from .net import COMMON_PORTS, classify_ip_offline, is_private_ip, is_valid_ip, resolve_target, risk_score_from_result, scan_ports
+from .geolite import find_database
+from .net import COMMON_PORTS, classify_ip_offline, clean_target, ip_number, is_private_ip, is_valid_ip, resolve_target, risk_score_from_result, scan_ports
+from .reports import REPORT_FORMATS, result_lines
 from .session import load_history, save_history
 from .whois import whois_query
 
@@ -31,6 +33,8 @@ class OPassportApp(tk.Tk):
         self._busy        = False
         self._last_result : Optional[dict] = None
         self._whois_cache : dict  = {}
+        self._row_record  : dict  = {}   # table row → its record
+        self._rows        : list  = []   # every row in display order
 
         # Live stat vars
         self._v_api     = tk.StringVar(value="—")
@@ -265,7 +269,7 @@ class OPassportApp(tk.Tk):
         _sec("Single Lookup")
         sf = tk.Frame(inner, bg=BG_SIDE)
         sf.pack(fill="x", padx=12, pady=4)
-        tk.Label(sf, text="IP / Domain / CIDR:",
+        tk.Label(sf, text="IP / Domain / URL:",
                  font=FN_SM, fg=DM,
                  bg=BG_SIDE).pack(anchor="w")
         brd = tk.Frame(sf, bg=BORDER_B)
@@ -393,8 +397,21 @@ class OPassportApp(tk.Tk):
             selectcolor=BG_INPUT,
             font=FN_SM).pack(anchor="w")
 
+        self._v_offline = tk.BooleanVar(value=False)
+        ro = tk.Frame(inner, bg=BG_SIDE)
+        ro.pack(fill="x", padx=12, pady=2)
+        tk.Checkbutton(
+            ro, text="Offline only (GeoLite2)",
+            variable=self._v_offline,
+            command=self._offline_changed,
+            bg=BG_SIDE, fg=DM,
+            activebackground=BG_SIDE,
+            selectcolor=BG_INPUT,
+            font=FN_SM).pack(anchor="w")
+
         # ── ACTIONS ───────────────────────────────────────────────────
         _sec("Export")
+        _mk_btn("Export HTML",   DM, self._export_html, "🌐")
         _mk_btn("Export TXT",    DM, self._export_txt,  "📄")
         _mk_btn("Export JSON",   DM, self._export_json, "📋")
         _mk_btn("Export CSV",    DM, self._export_csv,  "📊")
@@ -585,7 +602,7 @@ class OPassportApp(tk.Tk):
             style="TV.Treeview", height=10)
 
         for col, txt, w, anchor in [
-            ("ts",      "TIME",      72,  "center"),
+            ("ts",      "TIME",     135,  "center"),
             ("input",   "INPUT",    120,  "w"),
             ("ip",      "IP",       120,  "w"),
             ("country", "COUNTRY",   90,  "w"),
@@ -801,6 +818,8 @@ class OPassportApp(tk.Tk):
         coords = (f"{lat}, {lon}"
                   if lat and lon else "—")
         flags = []
+        if result.get("proxy") is None:
+            flags.append("proxy/hosting not reported")
         if result.get("proxy"):
             flags.append("⚑ PROXY")
         if result.get("hosting"):
@@ -831,7 +850,7 @@ class OPassportApp(tk.Tk):
         self._fields["coords"  ].set(coords)
         self._fields["flags"   ].set(
             "  ".join(flags) if flags else "—")
-        # Offline classification + risk (v1.1)
+        # Offline classification + risk
         cls = result.get("ipclass") or classify_ip_offline(ip if ip != "—" else "")
         labels = ", ".join(cls.get("labels") or []) or "—"
         if "ipclass" in self._fields:
@@ -874,6 +893,18 @@ class OPassportApp(tk.Tk):
         except Exception:
             return 7.0
 
+    def _offline_changed(self):
+        if not self._v_offline.get():
+            self._set_status("Online services are used again.", DM)
+        elif find_database("City"):
+            self._set_status(f"Offline: {find_database('City')}", GR)
+        else:
+            self._v_offline.set(False)
+            messagebox.showinfo(APP_NAME,
+                "No GeoLite2-City.mmdb found.\n"
+                "Download it free from MaxMind and put it in\n"
+                "~/.local/share/GeoIP, or set $GEOIP_DB.")
+
     def _get_threads(self) -> int:
         try:
             return max(1, min(
@@ -893,7 +924,7 @@ class OPassportApp(tk.Tk):
                 if key == "__result__":
                     inp, ip, hostname, result = val
                     ts = datetime.now().strftime(
-                        "%H:%M:%S")
+                        "%Y-%m-%d %H:%M:%S")
                     ok  = result.get("success", False)
                     # Offline IP class + heuristic risk (no external call)
                     if ok and ip:
@@ -913,7 +944,7 @@ class OPassportApp(tk.Tk):
                         lon = str(result.get("lon", ""))
                         coords = (f"{lat},{lon}"
                                   if lat and lon else "—")
-                        self._tree.insert(
+                        row = self._tree.insert(
                             "", 0,
                             values=(
                                 ts, inp, ip,
@@ -942,7 +973,7 @@ class OPassportApp(tk.Tk):
                         self._clear_fields()
                         msg = result.get(
                             "message", "Failed")
-                        self._tree.insert(
+                        row = self._tree.insert(
                             "", 0,
                             values=(
                                 ts, inp, ip or "—",
@@ -955,10 +986,17 @@ class OPassportApp(tk.Tk):
                             f"FAIL  {inp}  → "
                             f" {msg}", "err")
 
+                    self._row_record[row] = rec
+                    self._rows.insert(0, row)
                     self._update_stats()
-                    self._lookup_btn.config(
-                        state="normal", fg=CY)
+                    if not self._busy:
+                        self._lookup_btn.config(
+                            state="normal", fg=CY)
+                        save_history(self._history)
                     self._filter_tree()
+
+                elif key == "__target__":
+                    self._v_target.set(val)
 
                 elif key == "__status__":
                     msg, col = val
@@ -1010,7 +1048,7 @@ class OPassportApp(tk.Tk):
             self._set_status(
                 "Enter an IP or domain.", OR)
             return
-        if not HAVE_REQ:
+        if not HAVE_REQ and not find_database("City"):
             messagebox.showerror(APP_NAME,
                 "requests not installed.\n"
                 "Run: pip install requests")
@@ -1022,11 +1060,12 @@ class OPassportApp(tk.Tk):
         timeout = self._get_timeout()
         threading.Thread(
             target=self._worker_single,
-            args=(raw, timeout),
+            args=(raw, timeout, self._v_offline.get()),
             daemon=True).start()
 
     def _worker_single(self, raw: str,
-                       timeout: float):
+                       timeout: float,
+                       offline: bool = False):
         try:
             ip, hostname = resolve_target(raw)
         except ValueError as e:
@@ -1036,8 +1075,8 @@ class OPassportApp(tk.Tk):
                   "message": str(e)})))
             return
         self._q.put(("__status__",
-            (f"Querying API for {ip} …", CY)))
-        result = geolocate(ip, timeout)
+            (f"Locating {ip} …", CY)))
+        result = geolocate(ip, timeout, offline)
         self._q.put(("__result__",
             (raw, ip, hostname, result)))
 
@@ -1045,6 +1084,8 @@ class OPassportApp(tk.Tk):
     def _lookup_my_ip(self):
         self._set_status("Detecting public IP …", CY)
         self._log("Detecting public IP …", "inf")
+
+        timeout, offline = self._get_timeout(), self._v_offline.get()
 
         def _worker():
             ip = ""
@@ -1055,17 +1096,16 @@ class OPassportApp(tk.Tk):
             ]:
                 try:
                     r = _req.get(url, timeout=5)
-                    ip = r.text.strip()
-                    if is_valid_ip(ip):
+                    if is_valid_ip(r.text.strip()):
+                        ip = r.text.strip()
                         break
                 except Exception:
                     continue
             if ip:
-                self._v_target.set(ip)
+                self._q.put(("__target__", ip))
                 self._q.put(("__status__",
                     (f"Public IP: {ip}", CY)))
-                result = geolocate(ip,
-                                   self._get_timeout())
+                result = geolocate(ip, timeout, offline)
                 hostname = ""
                 try:
                     hostname = socket.gethostbyaddr(ip)[0]
@@ -1094,6 +1134,7 @@ class OPassportApp(tk.Tk):
         except tk.TclError:
             self._set_status(
                 "Nothing in clipboard.", OR)
+        return "break"      # else Tk pastes the text a second time
 
     # ══════════════════════════════════════════════════════════════════════
     #  LOOKUP  — batch
@@ -1107,7 +1148,7 @@ class OPassportApp(tk.Tk):
             self._set_status(
                 "Batch is empty.", OR)
             return
-        if not HAVE_REQ:
+        if not HAVE_REQ and not find_database("City"):
             messagebox.showerror(APP_NAME,
                 "requests not installed.\n"
                 "Run: pip install requests")
@@ -1124,7 +1165,7 @@ class OPassportApp(tk.Tk):
         timeout = self._get_timeout()
         threading.Thread(
             target=self._worker_batch,
-            args=(lines, timeout),
+            args=(lines, timeout, self._get_threads(), self._v_offline.get()),
             daemon=True).start()
 
     def _abort_batch(self):
@@ -1133,32 +1174,29 @@ class OPassportApp(tk.Tk):
         self._log("Batch aborted by user.", "err")
 
     def _worker_batch(self, lines: list,
-                      timeout: float):
+                      timeout: float, threads: int,
+                      offline: bool):
         total = len(lines)
-        done  = 0
-        for raw in lines:
+
+        def _one(raw):
             if self._batch_abort.is_set():
-                break
+                return None
             try:
                 ip, hostname = resolve_target(raw)
             except ValueError as e:
-                self._q.put(("__result__",
-                    (raw, "", "",
-                     {"success": False,
-                      "message": str(e)})))
+                return raw, "", "", {"success": False,
+                                     "message": str(e)}
+            return raw, ip, hostname, geolocate(ip, timeout, offline)
+
+        done = 0
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            for found in pool.map(_one, lines):
+                if found is None:
+                    continue
                 done += 1
+                self._q.put(("__result__", found))
                 self._q.put(("__batch_progress__",
                     (done, total)))
-                continue
-            self._q.put(("__status__",
-                (f"[Batch {done+1}/{total}]  {raw} …",
-                 CY)))
-            result = geolocate(ip, timeout)
-            self._q.put(("__result__",
-                (raw, ip, hostname, result)))
-            done += 1
-            self._q.put(("__batch_progress__",
-                (done, total)))
         self._q.put(("__batch_done__", done))
 
     # ══════════════════════════════════════════════════════════════════════
@@ -1166,7 +1204,7 @@ class OPassportApp(tk.Tk):
     # ══════════════════════════════════════════════════════════════════════
 
     def _run_port_scan(self, target: str = ""):
-        ip = target or self._v_scan_target.get().strip()
+        ip = target or clean_target(self._v_scan_target.get())
         if not ip and self._last_result:
             ip = self._last_result.get("ip", "")
         if not ip:
@@ -1186,16 +1224,24 @@ class OPassportApp(tk.Tk):
             [(f"Scanning {ip} …\n", "hdr")])
 
         def _worker():
-            results = scan_ports(
-                ip, list(COMMON_PORTS.keys()))
-            self._q.put(("__ports__",
-                (ip, results)))
+            try:
+                addr = ip if is_valid_ip(ip) else resolve_target(ip)[0]
+            except ValueError as e:
+                self._q.put(("__ports__", (ip, str(e))))
+                return
+            self._q.put(("__ports__", (ip, scan_ports(
+                addr, list(COMMON_PORTS.keys())))))
 
         threading.Thread(target=_worker,
                          daemon=True).start()
 
     def _display_ports(self, payload):
         ip, results = payload
+        if isinstance(results, str):
+            self._write_pane(self._port_out, [(f"  {results}\n", "closed")])
+            self._set_status(f"✘  {results}", RD)
+            self._log(f"Port scan {ip}: {results}", "err")
+            return
         pairs = [
             (f"╔═══ PORT SCAN ═══ {ip} ═══\n",
              "hdr"),
@@ -1218,7 +1264,7 @@ class OPassportApp(tk.Tk):
             pairs.append(
                 ("  No open ports found.\n", "closed"))
         pairs.append(
-            (f"\n  CLOSED ({len(closed)}):"
+            (f"\n  CLOSED OR FILTERED ({len(closed)}):"
              f" {', '.join(str(p) for p in closed)}\n",
              "closed"))
         self._write_pane(self._port_out, pairs)
@@ -1259,10 +1305,12 @@ class OPassportApp(tk.Tk):
                  self._whois_cache[key])))
             return
 
+        timeout = self._get_timeout()
+
         def _worker():
-            raw = whois_query(target,
-                              self._get_timeout())
-            self._whois_cache[key] = raw
+            raw = whois_query(target, timeout)
+            if not raw.startswith("WHOIS error"):
+                self._whois_cache[key] = raw
             self._q.put(("__whois__",
                 (target, raw)))
 
@@ -1299,41 +1347,36 @@ class OPassportApp(tk.Tk):
     def _restore_history_tree(self):
         """Populate tree from loaded session history."""
         for r in reversed(self._history):
-            ok = r.get("success", False)
-            tag = "ok" if ok else "fail"
-            inp    = r.get("input",   "")
-            ip     = r.get("ip",      "")
-            ts     = r.get("ts",      "")
-            lat    = str(r.get("lat", ""))
-            lon    = str(r.get("lon", ""))
+            ok  = r.get("success", False)
+            lat = str(r.get("lat", ""))
+            lon = str(r.get("lon", ""))
             coords = (f"{lat},{lon}"
                       if lat and lon else "—")
-            if ok:
-                self._tree.insert(
-                    "", "end",
-                    values=(
-                        ts, inp, ip,
-                        r.get("country", ""),
-                        r.get("city",    ""),
-                        r.get("isp",     ""),
-                        coords,
-                        r.get("api",     "?")),
-                    tags=(tag,))
+            row = self._tree.insert(
+                "", "end",
+                values=(
+                    r.get("ts", ""), r.get("input", ""),
+                    r.get("ip", "") or "—",
+                    r.get("country", "") if ok else "FAILED",
+                    r.get("city", "") if ok else "—",
+                    r.get("isp", "") if ok else "—",
+                    coords,
+                    r.get("api", "?") if ok else "—"),
+                tags=("ok" if ok else "fail",))
+            self._row_record[row] = r
+            self._rows.append(row)
 
     def _on_tree_click(self, event):
         sel = self._tree.selection()
-        if not sel:
+        rec = self._row_record.get(sel[0]) if sel else None
+        if not rec:
             return
-        vals = self._tree.item(sel[0], "values")
-        if not vals or len(vals) < 2:
-            return
-        inp = vals[1]
-        for r in reversed(self._history):
-            if r.get("input") == inp:
-                self._set_fields(
-                    r, r.get("hostname", ""))
-                self._last_result = r
-                break
+        self._last_result = rec
+        if rec.get("success"):
+            self._set_fields(rec, rec.get("hostname", ""))
+        else:
+            self._clear_fields()
+            self._set_status(f"✘  {rec.get('message', 'Failed')}", RD)
 
     def _on_tree_double(self, event):
         """Double-click: open map if coords available."""
@@ -1356,37 +1399,27 @@ class OPassportApp(tk.Tk):
 
     def _sort_tree(self, col: str):
         """Sort treeview by column."""
-        items = [(self._tree.set(k, col), k)
-                 for k in self._tree.get_children("")]
-        items.sort(reverse=getattr(
-            self, f"_sort_rev_{col}", False))
-        setattr(self, f"_sort_rev_{col}",
-                not getattr(self,
-                            f"_sort_rev_{col}", False))
-        for idx, (_, k) in enumerate(items):
-            self._tree.move(k, "", idx)
+        down = getattr(self, f"_sort_rev_{col}", False)
+        setattr(self, f"_sort_rev_{col}", not down)
+
+        def key(row):
+            text = str(self._tree.set(row, col))
+            if col == "ip" and is_valid_ip(text):
+                return (0, ip_number(text), "")
+            return (1, 0, text.lower())
+        self._rows.sort(key=key, reverse=down)
+        self._filter_tree()
 
     def _filter_tree(self, *args):
+        """Show the rows that hold the filter text, in display order."""
         q = self._v_filter.get().lower().strip()
-        for item in self._tree.get_children():
-            vals = self._tree.item(item, "values")
-            visible = (not q or
-                       any(q in str(v).lower()
-                           for v in vals))
-            if not visible:
-                # Move filtered items off screen
-                # (Tkinter has no native hide — use detach)
-                self._tree.detach(item)
-        if not q:
-            # Re-attach all
-            for r in reversed(self._history):
-                tag = ("ok" if r.get("success")
-                       else "fail")
-                # find or ignore duplicates
-                try:
-                    pass  # items already in tree
-                except Exception:
-                    pass
+        shown = 0
+        for row in self._rows:
+            if not q or any(q in str(v).lower() for v in self._tree.item(row, "values")):
+                self._tree.move(row, "", shown)     # also brings back a hidden row
+                shown += 1
+            else:
+                self._tree.detach(row)
 
     # ══════════════════════════════════════════════════════════════════════
     #  LOAD FILE
@@ -1464,28 +1497,7 @@ class OPassportApp(tk.Tk):
             self._set_status(
                 "No result to copy.", OR)
             return
-        r    = self._last_result
-        lines = [
-            f"IP        : {r.get('ip','')}",
-            f"Hostname  : {r.get('hostname','')}",
-            f"Country   : {r.get('country','')} [{r.get('country_code','')}]",
-            f"Region    : {r.get('region','')}",
-            f"City      : {r.get('city','')}",
-            f"Postal    : {r.get('postal','')}",
-            f"ISP       : {r.get('isp','')}",
-            f"Org       : {r.get('org','')}",
-            f"ASN       : {r.get('asn','')}",
-            f"Timezone  : {r.get('timezone','')}",
-            f"Coords    : {r.get('lat','')}, {r.get('lon','')}",
-            f"Proxy     : {r.get('proxy',False)}",
-            f"Hosting   : {r.get('hosting',False)}",
-            f"IP Class  : {', '.join((r.get('ipclass') or {}).get('labels') or [])}",
-            f"Risk      : {(r.get('risk') or {}).get('level','—')} "
-            f"({(r.get('risk') or {}).get('score',0)}/100)",
-            f"EU        : {r.get('is_eu',False)}",
-            f"API       : {r.get('api','')}",
-            f"Time      : {r.get('ts','')}",
-        ]
+        lines = [ln.strip() for ln in result_lines(self._last_result)]
         self.clipboard_clear()
         self.clipboard_append("\n".join(lines))
         self._set_status("Result copied.", GR)
@@ -1501,8 +1513,8 @@ class OPassportApp(tk.Tk):
             return
         self._history = []
         self._last_result = None
-        for item in self._tree.get_children():
-            self._tree.delete(item)
+        self._tree.delete(*self._rows)      # hidden rows as well
+        self._rows, self._row_record = [], {}
         self._clear_fields()
         self._update_stats()
         self._set_status("History cleared.", DM)
@@ -1520,125 +1532,38 @@ class OPassportApp(tk.Tk):
             return False
         return True
 
-    def _export_txt(self):
+    def _export(self, kind: str, title: str):
         if not self._check_history_nonempty():
             return
         ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
         path = filedialog.asksaveasfilename(
-            title="Export TXT",
-            defaultextension=".txt",
-            filetypes=[("Text", "*.txt")],
-            initialfile=f"opassport_{ts}.txt")
+            title=f"Export {title}",
+            defaultextension=f".{kind}",
+            filetypes=[(title, f"*.{kind}")],
+            initialfile=f"opassport_{ts}.{kind}")
         if not path:
             return
-        sep  = "═" * 66
-        lines = [
-            f"{APP_NAME} {VERSION}  ·  {DEV}  ·  {SITE}",
-            sep,
-            f"Exported : {datetime.now():%Y-%m-%d %H:%M:%S}",
-            f"Total    : {len(self._history)}",
-            sep, "",
-        ]
-        for r in self._history:
-            lines += [
-                f"  Input     : {r.get('input','')}",
-                f"  IP        : {r.get('ip','')}",
-                f"  Hostname  : {r.get('hostname','')}",
-                f"  Country   : {r.get('country','')} "
-                f"[{r.get('country_code','')}]",
-                f"  Region    : {r.get('region','')}",
-                f"  City      : {r.get('city','')}",
-                f"  Postal    : {r.get('postal','')}",
-                f"  ISP       : {r.get('isp','')}",
-                f"  Org       : {r.get('org','')}",
-                f"  ASN       : {r.get('asn','')}",
-                f"  Coords    : {r.get('lat','')}, "
-                f"{r.get('lon','')}",
-                f"  Timezone  : {r.get('timezone','')}",
-                f"  Proxy     : {r.get('proxy',False)}",
-                f"  Hosting   : {r.get('hosting',False)}",
-                f"  EU        : {r.get('is_eu',False)}",
-                f"  API       : {r.get('api','')}",
-                f"  Time      : {r.get('ts','')}",
-                "  " + "─" * 60,
-            ]
-        lines += ["", sep,
-                  f"{APP_NAME}  ·  {DEV}  ·  {SITE}"]
         try:
-            Path(path).write_text(
-                "\n".join(lines), encoding="utf-8")
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                f.write(REPORT_FORMATS[kind](self._history))
             self._set_status(
-                f"TXT exported → {path}", GR)
-            self._log(f"TXT export: {path}", "ok")
+                f"{title} exported → {path}", GR)
+            self._log(f"{title} export: {path}", "ok")
         except Exception as e:
             messagebox.showerror(APP_NAME,
                 f"Export failed:\n{e}")
+
+    def _export_html(self):
+        self._export("html", "HTML")
+
+    def _export_txt(self):
+        self._export("txt", "TXT")
 
     def _export_json(self):
-        if not self._check_history_nonempty():
-            return
-        ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = filedialog.asksaveasfilename(
-            title="Export JSON",
-            defaultextension=".json",
-            filetypes=[("JSON", "*.json")],
-            initialfile=f"opassport_{ts}.json")
-        if not path:
-            return
-        data = {
-            "tool":      APP_NAME,
-            "version":   VERSION,
-            "developer": DEV,
-            "site":      SITE,
-            "generated": datetime.now().strftime(
-                "%Y-%m-%d %H:%M:%S"),
-            "total":     len(self._history),
-            "results":   self._history,
-        }
-        try:
-            Path(path).write_text(
-                json.dumps(data, indent=2,
-                           default=str),
-                encoding="utf-8")
-            self._set_status(
-                f"JSON exported → {path}", GR)
-            self._log(f"JSON export: {path}", "ok")
-        except Exception as e:
-            messagebox.showerror(APP_NAME,
-                f"Export failed:\n{e}")
+        self._export("json", "JSON")
 
     def _export_csv(self):
-        if not self._check_history_nonempty():
-            return
-        ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = filedialog.asksaveasfilename(
-            title="Export CSV",
-            defaultextension=".csv",
-            filetypes=[("CSV", "*.csv")],
-            initialfile=f"opassport_{ts}.csv")
-        if not path:
-            return
-        fields = [
-            "ts", "input", "ip", "hostname",
-            "country", "country_code", "region",
-            "city", "postal", "isp", "org", "asn",
-            "lat", "lon", "timezone", "proxy",
-            "hosting", "is_eu", "api",
-        ]
-        try:
-            with open(path, "w", newline="",
-                      encoding="utf-8") as f:
-                w = csv.DictWriter(
-                    f, fieldnames=fields,
-                    extrasaction="ignore")
-                w.writeheader()
-                w.writerows(self._history)
-            self._set_status(
-                f"CSV exported → {path}", GR)
-            self._log(f"CSV export: {path}", "ok")
-        except Exception as e:
-            messagebox.showerror(APP_NAME,
-                f"Export failed:\n{e}")
+        self._export("csv", "CSV")
 
     # ══════════════════════════════════════════════════════════════════════
     #  OPEN MAP
@@ -1701,7 +1626,7 @@ class OPassportApp(tk.Tk):
                               f"  {t}\n", "c")
 
         h("OVERVIEW")
-        d("OPassport v1.0 — Professional IP/Domain Intelligence")
+        d(f"{APP_NAME} v{VERSION} — Professional IP/Domain Intelligence")
         d("Geolocate, scan, and investigate any public IP or domain.")
 
         h("SINGLE LOOKUP")
@@ -1712,7 +1637,7 @@ class OPassportApp(tk.Tk):
 
         h("BATCH LOOKUP")
         d("1. Enter one IP/domain per line, or load a file")
-        d("2. Click RUN BATCH — progress bar tracks status")
+        d("2. Click RUN BATCH — 'Threads' run at the same time")
         d("3. Click ABORT at any time to stop")
 
         h("PORT SCANNER")
@@ -1720,7 +1645,7 @@ class OPassportApp(tk.Tk):
         d("Enable 'Auto port-scan' to run after every lookup.")
 
         h("WHOIS")
-        d("Queries raw WHOIS data via TCP port 43.")
+        d("Asks the registry (TCP port 43), else RDAP over HTTPS.")
         d("Results cached per session for speed.")
 
         h("HISTORY")
@@ -1729,13 +1654,20 @@ class OPassportApp(tk.Tk):
         d("Use the filter box to search history in real time.")
         d("History is persisted to ~/.opassport_history.json")
 
-        h("OFFLINE IP CLASS & RISK (v1.0)")
+        h("OFFLINE LOCATIONS")
+        d("Put GeoLite2-City.mmdb (free from MaxMind), and if you like")
+        d("GeoLite2-ASN.mmdb, in ~/.local/share/GeoIP. With 'Offline only'")
+        d("no address leaves this computer; without it the database is")
+        d("used when no service answers.")
+
+        h("OFFLINE IP CLASS & RISK")
         d("Every successful lookup is enriched locally with RFC1918 /")
         d("CGNAT / special-use labels and a heuristic risk score based")
         d("on proxy/hosting flags and IP class — no extra API calls.")
         d("CLI: OPassport --classify 127.0.0.1   or   --help")
 
         h("EXPORT")
+        d("HTML — one self-contained page")
         d("TXT  — human-readable report")
         d("JSON — structured data for automation")
         d("CSV  — spreadsheet-compatible")

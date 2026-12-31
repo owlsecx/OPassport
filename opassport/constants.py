@@ -7,7 +7,7 @@ from .deps import Path
 # ═══════════════════════════════════════════════════════════════════════════
 
 APP_NAME  = "OPassport"
-VERSION   = "v1.0"
+VERSION   = "2.0.0"
 DEV       = "khaled.s.haddad"
 SITE      = "owlsec.org"
 YEAR      = "2026"

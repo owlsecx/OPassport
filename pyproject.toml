@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opassport"
-version = "1.0"
-description = "IP and domain geolocation intelligence suite — multi-API geolocation with automatic fallback, WHOIS, DNS, offline IP classification and risk scoring, batch lookup and CSV/JSON/TXT export, with a dark-mode GUI and CLI flags"
+version = "2.0.0"
+description = "IP and domain geolocation intelligence suite — multi-API geolocation with automatic fallback, WHOIS/RDAP, offline GeoLite2 databases, offline IP classification and risk scoring, batch lookup and CSV/JSON/TXT export, with a dark-mode GUI and CLI flags"
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "GPL-3.0-only" }

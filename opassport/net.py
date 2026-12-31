@@ -1,6 +1,6 @@
 
 
-from .deps import Optional, ThreadPoolExecutor, ipaddress, socket
+from .deps import Optional, ThreadPoolExecutor, ipaddress, re, socket
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  NETWORK UTILITIES
@@ -15,12 +15,27 @@ COMMON_PORTS = {
 }
 
 
+def ip_number(ip: str) -> int:
+    """Sorts addresses by value, IPv4 before IPv6."""
+    addr = ipaddress.ip_address(ip)
+    return int(addr) + (1 << 128 if addr.version == 6 else 0)
+
+
 def is_private_ip(ip: str) -> bool:
     """Return True if IP is RFC-1918 / loopback / link-local."""
     try:
         return ipaddress.ip_address(ip).is_private
     except ValueError:
         return False
+
+
+def is_public_ip(ip: str) -> bool:
+    """Only such an address can have a location."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return addr.is_global and not (addr.is_multicast or addr.is_reserved)
 
 
 def is_valid_ip(raw: str) -> bool:
@@ -68,6 +83,8 @@ def risk_score_from_result(geo: dict, ports: Optional[dict] = None,
     """Heuristic risk score from geo flags + open ports + IP class."""
     score = 0
     reasons = []
+    if geo.get("proxy") is None and geo.get("api"):
+        reasons.append(f"proxy/hosting not reported by {geo['api']}")
     if geo.get("proxy"):
         score += 35; reasons.append("proxy/vpn flagged")
     if geo.get("hosting"):
@@ -95,55 +112,43 @@ def risk_score_from_result(geo: dict, ports: Optional[dict] = None,
 
 
 
+def clean_target(raw: str) -> str:
+    """Host name or IP out of a typed text or URL."""
+    text = raw.strip()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    text = re.split(r"[/?#]", text)[0].rsplit("@", 1)[-1]
+    if text.startswith("["):                            # [IPv6]:port
+        return text[1:].split("]")[0]
+    if text.count(":") == 1:
+        text = text.split(":")[0]
+    return text.rstrip(".")
+
+
 def resolve_target(raw: str) -> tuple:
     """
     Returns (ip, hostname).
     Raises ValueError on empty / unresolvable input.
     """
-    raw = raw.strip()
+    raw = clean_target(raw)
     if not raw:
         raise ValueError("Empty input.")
     if is_valid_ip(raw):
         # Try reverse DNS
         try:
             hostname = socket.gethostbyaddr(raw)[0]
-        except (socket.herror, socket.gaierror):
+        except OSError:
             hostname = ""
         return raw, hostname
     # Domain → resolve
     try:
-        ip = socket.gethostbyname(raw)
-        return ip, raw
-    except socket.gaierror:
+        infos = socket.getaddrinfo(raw, None, 0, socket.SOCK_STREAM)
+        infos.sort(key=lambda x: x[0] != socket.AF_INET)    # IPv4 first
+        return infos[0][4][0], raw
+    except (OSError, UnicodeError):
         raise ValueError(f"Cannot resolve: {raw}")
 
 
-def get_dns_records(domain: str) -> dict:
-    """
-    Basic DNS info via socket / fallback.
-    Returns dict with 'a', 'ptr', 'mx_hint'.
-    """
-    records = {"a": [], "ptr": "", "mx_hint": ""}
-    domain = domain.strip()
-    if not domain:
-        return records
-    try:
-        infos = socket.getaddrinfo(domain, None)
-        seen = set()
-        for info in infos:
-            addr = info[4][0]
-            if addr not in seen:
-                seen.add(addr)
-                records["a"].append(addr)
-    except Exception:
-        pass
-    if records["a"]:
-        try:
-            records["ptr"] = socket.gethostbyaddr(
-                records["a"][0])[0]
-        except Exception:
-            pass
-    return records
 
 
 def scan_ports(ip: str, ports: list,
@@ -156,7 +161,7 @@ def scan_ports(ip: str, ports: list,
     def _check(p):
         try:
             s = socket.socket(
-                socket.AF_INET, socket.SOCK_STREAM)
+                socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(timeout)
             r = s.connect_ex((ip, p))
             s.close()
