@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 
 from .deps import HAVE_REQ, Optional, Path, StringIO, ThreadPoolExecutor, _req, csv, datetime, filedialog, hashlib, messagebox, platform, queue, scrolledtext, socket, threading, tk, ttk, webbrowser

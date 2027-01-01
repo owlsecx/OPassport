@@ -2,7 +2,6 @@ from .deps import HAVE_REQ, List, Path, ThreadPoolExecutor, argparse, atexit, da
 from .constants import APP_NAME, VERSION
 from .geo import geolocate
 from .geolite import DB_CHOICE
-from .gui import OPassportApp
 from .net import classify_ip_offline, resolve_target, risk_score_from_result
 from .reports import REPORT_FORMATS
 from .whois import whois_query
@@ -180,8 +179,14 @@ def main():
                 "Run:  pip install requests\n"
                 "Only the offline GeoLite2 lookup works without it.")
         try:
+            import tkinter
+            from .gui import OPassportApp
+        except ImportError as e:
+            print(f'[OPassport] tkinter/X11 unavailable ({e}); see --help for CLI', file=sys.stderr)
+            sys.exit(1)
+        try:
             app = OPassportApp()
-        except tk.TclError as e:
+        except tkinter.TclError as e:
             print(f"[OPassport] no window possible ({e}); see --help for the command line", file=sys.stderr)
             sys.exit(1)
         app.mainloop()
